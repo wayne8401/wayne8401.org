@@ -553,8 +553,10 @@ ${web}
     if (conns.length) task.log.push({ ts: now(), msg: `Connectors ready: ${conns.map((c) => c.name).join(', ')}` });
     const messages = [{ role: 'user', content: preamble(agent, task.prompt, task.voice) }];
     let final = '';
-    for (let turn = 0; turn < 25; turn++) {
+    const MAX_TURNS = 60; // was 25: real multi-step work (research + write + save) often needs more rounds than that
+    for (let turn = 0; turn < MAX_TURNS; turn++) {
       if (task.stopped) throw new Error('Stopped by you.');
+      task.log.push({ ts: now(), msg: `Step ${turn + 1}…` });
       const r = await client.beta.messages.create({ model, max_tokens: 16000, system: [{ type: 'text', text: systemPrompt(agent, 'anthropic'), cache_control: { type: 'ephemeral' } }], output_config: { effort: 'medium' }, ...fallback, ...mcp, tools, messages });
       addUsage(agent, task, r.usage, modelId);
       const text = r.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim(); if (text) final = text;
@@ -566,7 +568,9 @@ ${web}
       const res = await runTools(uses.map((u) => ({ id: u.id, name: u.name, input: u.input })), { agent, task });
       messages.push({ role: 'user', content: res.map((x) => ({ type: 'tool_result', tool_use_id: x.id, content: x.content, ...(x.isError ? { is_error: true } : {}) })) });
     }
-    return final + '\n\n(Stopped after 25 tool rounds.)';
+    // Ran out of steps without the model ever finishing: this is a real failure, not a success.
+    // (Previously this returned normally and the task was shown as "done" even though it wasn't.)
+    throw Object.assign(new Error(`Ran out of steps (${MAX_TURNS} tool rounds) before finishing. The task may be too big for one go — try breaking it into smaller steps.${final ? ' Partial progress so far was kept in the task log.' : ''}`), { code: 'maxsteps', partial: final });
   }
 
   async function openaiChat(provider, model, messages, tools) {
@@ -613,7 +617,7 @@ ${web}
   }
 
   // One tool-calling loop for every OpenAI-style brain: online providers and on-device models.
-  async function runToolLoop(agent, task, modelId, chat, { maxTurns = 20, compact = false, provider = 'openai' } = {}) {
+  async function runToolLoop(agent, task, modelId, chat, { maxTurns = 32, compact = false, provider = 'openai' } = {}) {
     const extra = provider === 'device' || !allowedTool(agent, '', true) ? [] : await connectorToolDefs(); // small on-device models get the core tools only; connectors need a Connector uplink
     if (extra.length) task.log.push({ ts: now(), msg: `Connector tools ready: ${extra.length}` });
     const extraMap = Object.fromEntries(extra.map((d) => [d.name, d]));
@@ -623,6 +627,7 @@ ${web}
     let final = '';
     for (let turn = 0; turn < maxTurns; turn++) {
       if (task.stopped) throw new Error('Stopped by you.');
+      task.log.push({ ts: now(), msg: `Step ${turn + 1}…` });
       const r = await chat(messages, tools);
       addUsage(agent, task, r.usage, modelId);
       const m = r.choices?.[0]?.message || {};
@@ -638,7 +643,9 @@ ${web}
       parsed.filter((p) => !p.input).forEach((p) => res.push({ id: p.id, content: 'Error: arguments were not valid JSON. Try again.' }));
       res.forEach((x) => messages.push({ role: 'tool', tool_call_id: x.id, content: compact ? x.content.slice(0, 2500) : x.content }));
     }
-    return final + `\n\n(Stopped after ${maxTurns} tool rounds.)`;
+    // Ran out of steps without the model ever finishing: a real failure, not a success.
+    // (Previously this returned normally and the task was shown as "done" even though it wasn't.)
+    throw Object.assign(new Error(`Ran out of steps (${maxTurns} tool rounds) before finishing. ${provider === 'device' ? 'On-device phone models have a small step budget — try a smaller task, fewer steps, or a bigger on-device model.' : 'Try breaking the task into smaller steps.'}${final ? ' Partial progress so far was kept in the task log.' : ''}`), { code: 'maxsteps', partial: final });
   }
 
   const runOpenAI = (agent, task, provider, model, modelId) =>
@@ -675,7 +682,7 @@ You are running on a chat-only brain: you can't use tools, browse, save files or
       const tick = setInterval(() => { live[agent.id] = { ...live[agent.id], task: `Thinking on your phone… ${Math.round((now() - t0) / 1000)}s` }; }, 1000);
       try { return await w.createChatCompletion({ messages: msgs, tools, tool_choice: 'auto', max_tokens: 1024, temperature: 0.3 }); }
       finally { clearInterval(tick); }
-    }, { maxTurns: 10, compact: true, provider: 'device' });
+    }, { maxTurns: 18, compact: true, provider: 'device' }); // was 10: too easy to burn through on any real multi-step task
   }
 
   async function runAgent(agent, task) {

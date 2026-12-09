@@ -143,6 +143,14 @@
       have.forEach((m) => add('device', m.model, `${m.label} (on this phone)`, true, { tools: m.tools }));
       providers.device = { ready: have.length > 0, note: have.length ? `${have.length} model(s) downloaded` : 'Download a model to start' };
     } else providers.device = { ready: false, note: "This browser can't run models on the phone. Update Chrome or Safari." };
+    // Ollama on this computer: found automatically, free, no key. Much faster than in-browser models.
+    try {
+      const j = await (await fetch(`${ollamaBase()}/api/tags`, { signal: AbortSignal.timeout(2500) })).json();
+      const names = (j.models || []).map((m) => m.name).filter((n) => !/embed|whisper|tts/i.test(n));
+      names.sort((a, b) => rankOllama(a) - rankOllama(b))
+        .forEach((n) => add('ollama', n, `${n} (local)`, true, { tools: !state.settings.noTools?.[`ollama:${n}`] }));
+      providers.ollama = names.length ? { ready: true, note: `${names.length} model(s) on this computer` } : { ready: false, note: 'Ollama is running but has no models. Run: ollama pull qwen2.5:3b' };
+    } catch { providers.ollama = { ready: false, note: 'Not found. Install Ollama from ollama.com and run: ollama pull qwen2.5:3b' }; }
     // Claude
     if (k.anthropic) { CLAUDE.forEach((c) => add('anthropic', c.model, c.label, false, { tools: true })); providers.anthropic = { ready: true, note: 'Key saved on this phone' }; }
     else providers.anthropic = { ready: false, note: 'No key' };
@@ -200,12 +208,17 @@
   // Free models known to handle tools well, best first (matched loosely so new versions still match).
   const PREFERRED_FREE = [/llama-3\.3-70b/i, /deepseek-(chat|v3)/i, /qwen.*(72b|235b|32b|coder)/i, /gemini.*flash/i, /mistral-small/i, /llama-4/i, /qwen/i, /llama/i];
   const rankFree = (m) => { const i = PREFERRED_FREE.findIndex((re) => re.test(m.model)); return i < 0 ? 99 : i; };
+  // Local Ollama models, best first: small models that call tools reliably finish tasks fastest on an ordinary PC.
+  const PREFERRED_OLLAMA = [/^qwen2\.5:(3b|7b)/i, /^qwen3(\.\d+)?:(4b|1\.7b)/i, /^llama3\.(1|2):(3b|8b)/i, /^qwen3(\.\d+)?:8b/i, /^qwen2\.5/i, /^qwen3/i, /^llama3/i, /^mistral/i];
+  const rankOllama = (n) => { const i = PREFERRED_OLLAMA.findIndex((re) => re.test(n)); return i < 0 ? 99 : i; };
+  const ollamaBase = () => (keys().ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '').replace(/\/v1$/, '');
   const defaultModel = () => {
     if (state.settings.defaultModel && modelCache.models.some((m) => m.id === state.settings.defaultModel)) return state.settings.defaultModel;
     const ms = modelCache.models.filter((m) => m.tools !== false).length ? modelCache.models.filter((m) => m.tools !== false) : modelCache.models;
     const paidOrder = ['anthropic', 'openai', 'gemini', 'xai', 'mistral', 'deepseek'];
     const pick = ms.find((m) => m.provider === 'anthropic' && m.model === 'claude-opus-5-5')
       || paidOrder.map((p) => ms.find((m) => m.provider === p)).find(Boolean)
+      || ms.find((m) => m.provider === 'ollama') // already sorted best first
       || ms.find((m) => m.provider === 'device')
       || [...ms.filter((m) => m.provider === 'openrouter' || m.provider === 'groq')].sort((a, b) => rankFree(a) - rankFree(b))[0]
       || ms[0];
@@ -458,7 +471,9 @@
         live[agent.id] = { ...live[agent.id], task: 'Got your answer, back to work…' }; save();
         return `The Commander answered: ${answer}`;
       }
-      case 'report_progress': { const pct = Math.max(0, Math.min(100, +input.percent || 0)); live[agent.id] = { ...live[agent.id], task: input.message, progress: pct }; task.log.push({ ts: now(), msg: String(input.message) }); event('info', agent.id, input.message); return 'ok'; }
+      case 'report_progress': { // small models sometimes name the field differently: take any text they sent
+        const msg = String(input.message || input.status || input.text || Object.values(input || {}).find((v) => typeof v === 'string' && v.trim()) || 'Working…').slice(0, 300);
+        const pct = Math.max(0, Math.min(100, +input.percent || 0)); live[agent.id] = { ...live[agent.id], task: msg, progress: pct }; task.log.push({ ts: now(), msg }); event('info', agent.id, msg); return 'ok'; }
       case 'remember': {
         const fact = String(input.fact || '').trim().slice(0, 1000); if (!fact) return 'Nothing to remember.';
         if (state.memories.some((m) => m.fact.toLowerCase() === fact.toLowerCase())) return 'Already remembered.';
@@ -604,6 +619,31 @@ ${web}
       throw new Error(`${provider} error: ${msg}`);
     }
   }
+  // Ollama's own chat API (not its /v1 copy) so we can give the model room to work: /v1 is stuck at a
+  // 4,096-token window, which silently cuts off the instructions once a task gets a few tool steps in.
+  async function ollamaChat(model, messages, tools) {
+    const toObj = (a) => { if (typeof a !== 'string') return a || {}; try { return JSON.parse(a || '{}'); } catch { return {}; } };
+    const msgs = messages.map((m) => (m.tool_calls ? { role: 'assistant', content: m.content || '', tool_calls: m.tool_calls.map((c) => ({ function: { name: c.function.name, arguments: toObj(c.function.arguments) } })) } : { role: m.role, content: m.content }));
+    const body = { model, messages: msgs, stream: false, keep_alive: '30m', options: { num_ctx: 8192, temperature: 0.3 } };
+    if (tools?.length) body.tools = tools;
+    if (/qwen3|deepseek-r1|gpt-oss|magistral/i.test(model)) body.think = false; // skip long hidden "thinking": much faster
+    let res, j;
+    for (let attempt = 0; ; attempt++) {
+      try { res = await fetch(`${ollamaBase()}/api/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); j = await res.json().catch(() => null); }
+      catch (e) { if (attempt < 1) { await sleep(2000); continue; } throw new Error("Couldn't reach Ollama on this computer. Make sure the Ollama app is running."); }
+      const err = String(j?.error || (res.ok ? '' : `HTTP ${res.status}`));
+      if (!err) break;
+      if ('think' in body && /think/i.test(err)) { delete body.think; continue; }
+      if (/does not support tools/i.test(err) && tools?.length) throw Object.assign(new Error(err), { code: 'no-tools' });
+      if (/not found/i.test(err)) throw new Error(`Ollama doesn't have ${model}. Run: ollama pull ${model}`);
+      throw new Error(`Ollama error: ${err}`);
+    }
+    const m = j.message || {};
+    return {
+      choices: [{ message: { role: 'assistant', content: m.content || '', tool_calls: (m.tool_calls || []).map((c, i) => ({ id: `call_${Date.now()}_${i}`, type: 'function', function: { name: c.function?.name, arguments: JSON.stringify(c.function?.arguments ?? {}) } })) } }],
+      usage: { prompt_tokens: j.prompt_eval_count || 0, completion_tokens: j.eval_count || 0 },
+    };
+  }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const stripThink = (t) => String(t || '').replace(/<think>[\s\S]*?<\/think>/g, '').replace(/<think>[\s\S]*$/, '').trim();
 
@@ -693,9 +733,10 @@ You are running on a chat-only brain: you can't use tools, browse, save files or
     const { provider, model } = parseModel(modelId);
     if (provider === 'device') return runDevice(agent, task, model);
     if (provider === 'anthropic') return runClaude(agent, task, model, modelId);
-    const chatOnly = () => runChatOnly(agent, task, modelId, (messages) => openaiChat(provider, model, messages));
+    const chat = provider === 'ollama' ? (messages, tools) => ollamaChat(model, messages, tools) : (messages, tools) => openaiChat(provider, model, messages, tools);
+    const chatOnly = () => runChatOnly(agent, task, modelId, (messages) => chat(messages));
     if (modelCache.models.find((m) => m.id === modelId)?.tools === false) return chatOnly();
-    try { return await runOpenAI(agent, task, provider, model, modelId); }
+    try { return await runToolLoop(agent, task, modelId, chat, { provider }); }
     catch (e) {
       if (e.code !== 'no-tools') throw e;
       // The provider says this model can't use tools: label it chat-only from now on.
@@ -934,6 +975,7 @@ You are running on a chat-only brain: you can't use tools, browse, save files or
 
   /* ----------------------------------------------------------- status */
   const PROVIDER_INFO = [
+    { id: 'ollama', label: 'Ollama on this computer (free, fastest)', free: true, setup: 'Install Ollama from ollama.com, run "ollama pull qwen2.5:3b", and open the app on this computer (Start Space Agency.bat). Found automatically.' },
     { id: 'device', label: 'On this phone (free, offline)', free: true, setup: 'Download a free model once in Set up brains: Qwen, Llama, Gemma, SmolLM, DeepSeek or TinyLlama (0.5–2 GB, use Wi-Fi). Runs on any recent phone.' },
     { id: 'openrouter', label: 'OpenRouter: free online open models', free: true, setup: 'Free key at openrouter.ai → paste it in Set up brains. ":free" models cost nothing (rate-limited).' },
     { id: 'groq', label: 'Groq: fast free tier', free: true, setup: 'Free key at console.groq.com → paste it in Set up brains.' },

@@ -1597,6 +1597,15 @@
     return `<div class="brain"><h3>🧠 Give your agents a brain</h3>
       <p class="muted">Agents run <b>inside this app</b>. Pick one or more brains. You can mix them per agent.</p>
       <button class="btn ghost" data-act="muse-open" style="margin:6px 0 4px">🤝 Connect Muse</button>
+      ${(() => { // Ollama on this computer: free, fastest, found automatically
+        const ol = (S.providers || []).find((p) => p.id === 'ollama'), list = (S.models || []).filter((m) => m.provider === 'ollama');
+        if (!ol || (!ol.ready && !window.SPACE_AGENCY)) return '';
+        return `<h2>🦙 Ollama on this computer: free, fastest</h2>
+        ${list.length ? `<p class="muted tiny" style="margin:-4px 2px 10px">Found automatically, nothing to download here. Your agents are ready to work. Small models (top of the list) finish tasks fastest.</p>
+        <div class="list">${list.map((m) => `<div class="card dmodel"><div class="wf-head"><span class="emo">✅</span><div class="grow"><b>${esc(m.model)}</b> <span class="mbadge ${m.tools === false ? '' : 'free'}">${m.tools === false ? '💬 CHAT' : '🛠 TOOLS'}</span></div>
+          <button class="btn ghost small" data-act="use-model" data-id="${esc(m.id)}">${S.defaultModel === m.id ? '★ Default brain' : 'Make default'}</button></div></div>`).join('')}</div>`
+        : `<div class="card"><p class="tiny" style="margin:0">${esc(ol.note || '')}</p></div>`}`;
+      })()}
 
       <h2>${HERE_EMO} On this ${HERE}: free, private, offline</h2>
       ${d.supported !== false ? `<p class="muted tiny" style="margin:-4px 2px 10px">Free models that run right on your phone${d.webgpu ? ' (using its graphics chip)' : ''}. Download once over Wi-Fi; after that they work without internet. Keep the app open while it downloads. Smaller = faster.</p>

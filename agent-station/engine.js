@@ -209,7 +209,8 @@
   const PREFERRED_FREE = [/llama-3\.3-70b/i, /deepseek-(chat|v3)/i, /qwen.*(72b|235b|32b|coder)/i, /gemini.*flash/i, /mistral-small/i, /llama-4/i, /qwen/i, /llama/i];
   const rankFree = (m) => { const i = PREFERRED_FREE.findIndex((re) => re.test(m.model)); return i < 0 ? 99 : i; };
   // Local Ollama models, best first: small models that call tools reliably finish tasks fastest on an ordinary PC.
-  const PREFERRED_OLLAMA = [/^qwen2\.5:(3b|7b)/i, /^qwen3(\.\d+)?:(4b|1\.7b)/i, /^llama3\.(1|2):(3b|8b)/i, /^qwen3(\.\d+)?:8b/i, /^qwen2\.5/i, /^qwen3/i, /^llama3/i, /^mistral/i];
+  // qwen3:8b first: slower than the 3B models on a CPU, but it follows multi-part instructions (real work) far better.
+  const PREFERRED_OLLAMA = [/^qwen3:8b/i, /^qwen2\.5:(7b|3b)/i, /^qwen3(\.\d+)?:(4b|1\.7b)/i, /^llama3\.(1|2):(3b|8b)/i, /^qwen3(\.\d+)?:8b/i, /^qwen2\.5/i, /^qwen3/i, /^llama3/i, /^mistral/i];
   const rankOllama = (n) => { const i = PREFERRED_OLLAMA.findIndex((re) => re.test(n)); return i < 0 ? 99 : i; };
   const ollamaBase = () => (keys().ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '').replace(/\/v1$/, '');
   const defaultModel = () => {

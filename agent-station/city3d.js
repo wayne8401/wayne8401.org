@@ -22,7 +22,7 @@ const hash = (s) => [...String(s)].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >
 const key = (x, y) => x + ',' + y;
 const WX = (x) => x - GW / 2, WZ = (y) => y - GH / 2; // tile corner -> world
 
-let host, renderer, scene, camera, controls, composer, bloom, sky, sun, moon, hemi, stars, pmrem, envRT;
+let host, renderer, scene, camera, controls, composer, bloom, sky, sun, moon, hemi, stars, pmrem, envRT, planet;
 let bar, data = null, handlers = {}, city = null, running = false, lastT = 0, visible = true;
 let groundMesh, curbs, lamps, lampGlow, ghost, timeMode = 'auto', lastEnvAt = -1e9, nightK = 0;
 const bGroups = new Map(); // building id -> group
@@ -348,9 +348,15 @@ function personModel(w) {
   const torso = mesh(new THREE.CapsuleGeometry(.055, .12, 4, 10), mTop, { y: .29 }); torso.scale.set(1, 1, .7);
   const armL = limb(.02, .13, mTop), armR = limb(.02, .13, mTop); armL.position.set(-.075, shY, 0); armR.position.set(.075, shY, 0);
   for (const A of [armL, armR]) A.add(mesh(new THREE.SphereGeometry(.022, 8, 6), mSkin, { y: -.18 }));
-  const head = mesh(new THREE.SphereGeometry(.048, 16, 12), mSkin, { y: .45 });
+  const head = mesh(bot ? new THREE.BoxGeometry(.078, .07, .072) : new THREE.SphereGeometry(.048, 16, 12), mSkin, { y: .45 });
   g.add(legL, legR, torso, armL, armR, head);
-  if (bot) { const accent = look.accent || '#38e8ff'; head.add(mesh(new THREE.BoxGeometry(.07, .022, .03), std(accent, { emissive: accent, emissiveIntensity: 1.6 }), { z: .036, cast: false })); torso.add(mesh(new THREE.SphereGeometry(.014, 8, 6), std(accent, { emissive: accent, emissiveIntensity: 2 }), { z: .05, y: .03, cast: false })); head.add(mesh(new THREE.CylinderGeometry(.004, .004, .05, 4), std('#999'), { y: .065 })); }
+  if (bot) { // square head, visor eyes, grille mouth, antenna: original flat-robot parts, no licensed look
+    const accent = look.accent || '#38e8ff';
+    head.add(mesh(new THREE.BoxGeometry(.07, .022, .03), std(accent, { emissive: accent, emissiveIntensity: 1.6 }), { z: .036, cast: false })); // visor
+    const mouth = std('#0d0e11', { roughness: .4, metalness: .5 });
+    for (let i = -1; i <= 1; i++) head.add(mesh(new THREE.BoxGeometry(.05, .004, .004), mouth, { y: -.016, z: .037 + i * .006, cast: false }));
+    torso.add(mesh(new THREE.SphereGeometry(.014, 8, 6), std(accent, { emissive: accent, emissiveIntensity: 2 }), { z: .05, y: .03, cast: false })); head.add(mesh(new THREE.CylinderGeometry(.004, .004, .05, 4), std('#999'), { y: .065 }));
+    head.add(mesh(new THREE.SphereGeometry(.009, 8, 6), std(accent, { emissive: accent, emissiveIntensity: 1.4 }), { y: .09, cast: false })); } // glowing antenna tip
   else if (w.commander) {
     head.add(mesh(new THREE.SphereGeometry(.05, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), std('#16181c'), { y: .006 }));
     head.add(mesh(new THREE.BoxGeometry(.06, .006, .05), std('#0d0e11'), { y: .01, z: .045 }));
@@ -442,6 +448,7 @@ function updateSky(t) {
   renderer.toneMappingExposure = .35 + .3 * day;
   scene.fog.color.setHSL(.6, .3, .05 + .55 * day * .9);
   stars.material.opacity = nightK * .9;
+  planet.material.opacity = .15 + nightK * .7; planet.userData.ring.material.opacity = (.1 + nightK * .35);
   bloom.strength = .25 + .9 * nightK;
   if (Math.abs(t - lastEnvAt) > 30 || Math.abs((sky.userData.lastDay ?? -1) - day) > .08) { // refresh reflections now and then
     sky.userData.lastDay = day; lastEnvAt = t;
@@ -473,8 +480,9 @@ function frame(now) {
   resize();
   updateSky(t); const d = data || { agents: [], tasks: [], stations: [], workflows: [], files: [] };
   updateNightMaterials(t, d);
+  planet.rotation.y = t * .015; planet.userData.ring.rotation.z = t * .01;
   for (const c of cars) stepCar(c, dt);
-  for (const tr of trucks.values()) { tr.p += dt * 1.1; while (tr.p >= 1) { tr.p -= 1; tr.i = (tr.i + 1) % (tr.path.length - 1); } const a = tr.path[tr.i], b = tr.path[tr.i + 1] || a; stepCar(Object.assign(tr, { x: a[0], y: a[1], nx: b[0], ny: b[1], v: 0 }), 0); }
+  for (const tr of trucks.values()) { tr.p += dt * 1.1; while (tr.p >= 1) { tr.p -= 1; tr.i = (tr.i + 1) % (tr.path.length - 1); } const a = tr.path[tr.i], b = tr.path[tr.i + 1] || a; stepCar(Object.assign(tr, { x: a[0], y: a[1], nx: b[0], ny: b[1], v: 0 }), 0); tr.g.position.y = .5 + Math.sin(t * 2.4 + (tr.seed ||= Math.random() * 9)) * .06; } // shuttles hover, don't ride the road
   for (const w of walkers.values()) stepPerson(w, dt, t); if (cmdr) stepPerson(cmdr, dt, t);
   for (const s of smokers) s.puffs.forEach((p, i) => { const k = ((t * .25 * s.k + i / s.puffs.length + s.seed) % 1); p.position.set(s.x + k * .25 * s.k + Math.sin(t + i) * .03, s.y + k * .9 * s.k, s.z); p.scale.setScalar(.08 + k * .3 * s.k); p.material.opacity = (1 - k) * .45; });
   for (const f of fountains) f.drops.forEach((p, i) => { const k = ((t * .9 + i / f.drops.length) % 1), a = i * 2.4; p.position.set(Math.cos(a) * k * .28, .5 + k * .35 - k * k * .75, Math.sin(a) * k * .28); p.material.opacity = (1 - k) * .9; });
@@ -565,6 +573,16 @@ function init(el) {
   moon = new THREE.DirectionalLight('#9db8ff', .3); moon.position.set(-20, 30, -10); scene.add(moon);
   const sg = new THREE.BufferGeometry(), sp = []; for (let i = 0; i < 1500; i++) { const v = new THREE.Vector3().randomDirection(); if (v.y < .05) v.y = Math.abs(v.y) + .05; v.multiplyScalar(300); sp.push(v.x, v.y, v.z); }
   sg.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3)); stars = new THREE.Points(sg, new THREE.PointsMaterial({ color: '#ffffff', size: 1.2, sizeAttenuation: false, transparent: true, opacity: 0, fog: false })); scene.add(stars);
+  // A planet hangs in the sky, out past the stars: Space Agency, not just any city.
+  const pTex = canvasTex(256, 256, (g) => {
+    g.fillStyle = '#7c5a9e'; g.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 9; i++) { g.fillStyle = `hsla(${260 + rnd(-20, 20)},45%,${38 + rnd(-10, 14)}%,.85)`; const y = rnd(0, 256), h = rnd(10, 34); g.fillRect(0, y, 256, h); }
+    noise(g, 256, 256, 500, ['#ffffff22', '#00000022']);
+  }, { repeat: false });
+  planet = mesh(new THREE.SphereGeometry(26, 48, 32), new THREE.MeshStandardMaterial({ map: pTex, roughness: 1, fog: false, transparent: true, opacity: .5 }), { x: -170, y: 90, z: -230, cast: false, recv: false });
+  planet.material.fog = false; scene.add(planet);
+  const ring = mesh(new THREE.RingGeometry(34, 40, 64), new THREE.MeshBasicMaterial({ color: '#c9b8ff', transparent: true, opacity: .35, side: THREE.DoubleSide, depthWrite: false, fog: false }), { x: -170, y: 90, z: -230, rx: Math.PI / 2.6, ry: .4, cast: false, recv: false });
+  scene.add(ring); planet.userData.ring = ring;
   const outer = mesh(new THREE.PlaneGeometry(400, 400), std('#3d6a30', { roughness: 1 }), { rx: -Math.PI / 2, y: -.02, cast: false }); scene.add(outer);
   ghost = new THREE.Mesh(new THREE.BoxGeometry(1, .6, 1), new THREE.MeshBasicMaterial({ color: '#4dffa6', transparent: true, opacity: .35, depthWrite: false })); ghost.visible = false; scene.add(ghost);
   composer = new EffectComposer(renderer); composer.addPass(new RenderPass(scene, camera));

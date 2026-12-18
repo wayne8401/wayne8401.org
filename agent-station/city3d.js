@@ -415,8 +415,13 @@ function syncPeople(d) {
     w.agent = a;
     if (w.lookKey !== lookKey) { if (w.g) scene.remove(w.g); w.lookKey = lookKey; w.g = personModel(w); scene.add(w.g); }
     const work = a.status === 'running' || a.status === 'waiting', home = homeOf(w);
-    if (work && home && !w.goingIn && !w.inside) { w.goingIn = home.id; w.path = sidewalkPath(w, doorTile(home)); }
-    if (!work && w.inside === home?.id && w.forWork) { w.inside = null; w.forWork = false; const p = doorTile(home); w.x = p.x; w.y = p.y; w.wait = rnd(1, 3); w.path = []; }
+    if (work && home && !w.goingIn && !w.inside && !w.enteringDesk && !w.exitingDesk) { w.goingIn = home.id; w.path = sidewalkPath(w, doorTile(home)); }
+    if (!work && w.inside === home?.id && w.forWork && !w.exitingDesk) { // walk back out to the door instead of teleporting
+      w.inside = null; w.forWork = false; w.exitingDesk = home.id;
+      const b = city.buildings.find((x) => x.id === home.id), slot = w.deskIdx != null && bGroups.get(home.id)?.userData.deskSlots?.[w.deskIdx % (bGroups.get(home.id).userData.deskSlots.length || 1)];
+      if (slot && b) { w.x = b.x + b.w / 2 + slot.x; w.y = b.y + b.h / 2 + slot.z; } // start the walk from the desk, not wherever w.x/w.y last were
+      w.path = [doorTile(home)];
+    }
   }
   for (const [id, w] of walkers) if (!seen.has(id)) { scene.remove(w.g); walkers.delete(id); }
   if (!cmdr) { const hq = city.buildings.find((b) => b.id === 'hq'); if (hq) { const p = doorTile(hq); cmdr = { commander: true, x: p.x, y: p.y, path: [], wait: 2, yaw: 0 }; cmdr.g = personModel(cmdr); scene.add(cmdr.g); } }
@@ -428,25 +433,42 @@ function nextStop(w) {
   if (b.t === 'park') { w.path = sidewalkPath(w, { x: b.x + rnd(.5, 2.5), y: b.y + rnd(.5, 2.5) }); w.enter = null; }
   else { w.path = sidewalkPath(w, doorTile(b)); w.enter = Math.random() < .55 ? b.id : null; }
 }
+function deskTileFor(b, idx) { // a desk's position in tile coordinates, so it's just another waypoint on the same path system as outdoor walking
+  const slots = bGroups.get(b.id)?.userData.deskSlots;
+  if (!slots || !slots.length) return null;
+  const s = slots[idx % slots.length];
+  return { x: b.x + b.w / 2 + s.x, y: b.y + b.h / 2 + s.z };
+}
 function stepPerson(w, dt, t) {
   const U = w.g.userData;
-  if (w.inside) {
-    const b = city.buildings.find((x) => x.id === w.inside);
-    const slots = w.forWork && b ? bGroups.get(b.id)?.userData.deskSlots : null;
-    const slot = slots && slots.length ? slots[hash(w.id) % slots.length] : null;
-    if (slot) { // seen at their desk through the building's glassy walls, instead of just vanishing
+  if (w.inside && !w.forWork) { // a brief flavor visit (not real work): still just a teleport-in/out
+    w.g.visible = false; w.wait -= dt;
+    if (w.wait <= 0) { const b = city.buildings.find((x) => x.id === w.inside); w.inside = null; if (b) { const p = doorTile(b); w.x = p.x; w.y = p.y; } w.wait = rnd(1, 3); }
+    return;
+  }
+  if (w.inside && w.forWork) { // seated at the desk, working — seen through the building's glassy walls
+    const b = city.buildings.find((x) => x.id === w.inside), slots = b && bGroups.get(b.id)?.userData.deskSlots;
+    const slot = slots && slots.length ? slots[w.deskIdx % slots.length] : null;
+    if (slot) {
       w.g.visible = true; w.g.position.set(WX(b.x + b.w / 2) + slot.x, slot.y, WZ(b.y + b.h / 2) + slot.z); w.g.rotation.y = Math.PI;
       const type = Math.sin(t * 5 + (w.deskPhase ||= Math.random() * 9)) * .25;
       U.armL.rotation.x = -.35 + type; U.armR.rotation.x = -.35 - type;
     } else w.g.visible = false;
-    w.wait -= dt;
-    if (!w.forWork && w.wait <= 0) { w.inside = null; if (b) { const p = doorTile(b); w.x = p.x; w.y = p.y; } w.wait = rnd(1, 3); }
     return;
   }
   w.g.visible = true;
   let moving = false;
   if (!w.path.length) {
-    if (w.goingIn) { w.inside = w.goingIn; w.forWork = true; w.goingIn = null; return; }
+    if (w.goingIn) { // reached the door: walk on inside to a desk instead of teleporting
+      const b = city.buildings.find((x) => x.id === w.goingIn);
+      w.deskIdx = hash(w.id) % Math.max(1, (b && bGroups.get(b.id)?.userData.deskSlots?.length) || 1);
+      const target = b ? deskTileFor(b, w.deskIdx) : null;
+      if (target) w.enteringDesk = w.goingIn; else { w.inside = w.goingIn; w.forWork = true; } // no desk room: fall back to the old teleport
+      if (target) w.path = [target];
+      w.goingIn = null; return;
+    }
+    if (w.enteringDesk) { w.inside = w.enteringDesk; w.forWork = true; w.enteringDesk = null; return; }
+    if (w.exitingDesk) { const b = city.buildings.find((x) => x.id === w.exitingDesk); w.exitingDesk = null; if (b) { const p = doorTile(b); w.x = p.x; w.y = p.y; } w.wait = rnd(2.5, 6); return; }
     if (w.enter) { w.inside = w.enter; w.enter = null; w.wait = rnd(4, 10); return; }
     w.wait -= dt; if (w.wait <= 0) { nextStop(w); w.wait = rnd(2.5, 6); }
   } else {

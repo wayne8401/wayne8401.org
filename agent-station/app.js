@@ -482,6 +482,18 @@
       ${building ? '<span class="rbuild">🏗️ UNDER CONSTRUCTION</span>' : ''}
       ${st.custom ? `<button class="fx" data-act="room-del" data-id="${esc(st.id)}" aria-label="Remove station">✕</button>` : ''}</div>`;
   }
+  function stationSheet(st) {
+    const crew = S.agents.filter((a) => a.station === st.id), ids = new Set(crew.map((a) => a.id)), mine = S.tasks.filter((t) => ids.has(t.agent));
+    const working = crew.filter((a) => a.status === 'running');
+    const row = (a) => {
+      const t = S.tasks.find((x) => x.agent === a.id && x.status === 'running');
+      return `<div class="card" style="margin-top:8px"><div class="wf-head"><b class="grow">${avatar(a, 'xs', { bare: true, full: true })} ${esc(a.name)}</b><span class="muted tiny">${a.status === 'running' ? '🟢 working' : '⚪ idle'}</span></div>
+        ${t ? `<p class="muted tiny" style="margin:4px 0 0">${esc((t.prompt || '').slice(0, 140))}</p>` : ''}
+        <button class="btn ghost small" style="margin-top:6px" data-act="agent" data-id="${esc(a.id)}">Open ${esc(a.name)}</button></div>`;
+    };
+    return `<h3>🏢 Inside ${esc(st.name)}</h3><p class="muted">${working.length ? `${working.length} working right now` : 'Everyone here is idle'} · ${mine.length} runs total</p>
+      ${crew.length ? crew.map(row).join('') : '<p class="muted tiny">No agents assigned to this room yet.</p>'}`;
+  }
   function floorHtml() {
     FLOOR_COLS = typeof innerWidth === 'number' && innerWidth >= 1000 ? 3 : 2;
     const sts = S.stations; if (!sts.length) return empty('No rooms yet.');
@@ -1102,6 +1114,7 @@
     let html = sh.html;
     if (sh.kind === 'agent') { const a = agentById(sh.id); if (!a) return closeSheet(); html = agentSheet(a); }
     if (sh.kind === 'task') { const t = S.tasks.find((x) => x.id === sh.id); if (!t) return closeSheet(); html = taskSheet(t); }
+    if (sh.kind === 'station') { const st = S.stations.find((x) => x.id === sh.id); if (!st) return closeSheet(); html = stationSheet(st); }
     if (sh.kind === 'skill') { const s = S.skills.find((x) => x.id === sh.id); if (!s) return closeSheet(); html = skillSheet(s); }
     if (sh.kind === 'builder') html = builderSheet();
     if (sh.kind === 'voice') html = voiceSheet();
@@ -1142,6 +1155,7 @@
     const host = $('#svhost'), V = window.SPACE_AGENCY ? (window.SpaceAgencyCity3D || (window.SA3D_WANTED && !window.SA3D_FAILED ? null : window.SpaceAgencyCity)) : window.AgentStationView; if (!host || !V) return;
     V.mount(host, {
       onAgent: (id) => ACTIONS.agent(id),
+      onStation: (id) => ACTIONS.station(id),
       onOutbox: () => ACTIONS.outbox(),
       look: (a) => lookOf(a),
       toast: (m) => toast(m),
@@ -1869,6 +1883,7 @@
     'line-save': () => { const l = ui.lineAgents || []; const n = $('#lineName'); const name = (n && n.value.trim()) || l.map(agentName).join(' ➜ '); closeSheet(); act(() => call('POST', 'workflows', { name, description: 'Production line', steps: l.map((id, i) => ({ name: agentName(id), agent: id, instructions: i === 0 ? 'Do your part of the job described in the input.' : 'Take the previous step\'s result and do your part. Improve and build on it.' })) }), 'Line built. Run it from the Flows tab.'); },
     'go-tasks': () => go('tasks'),
     agent: (id) => openSheet('agent', id),
+    station: (id) => openSheet('station', id),
     'task-stop': (id) => act(() => call('POST', `tasks/${encodeURIComponent(id)}/stop`, {}), '⏹ Task stopped'),
     'task-delete': (id) => { if (!confirm('Delete this task and its result? Files it saved stay in your Outbox.')) return; closeSheet(); act(() => call('DELETE', `tasks/${encodeURIComponent(id)}`), '🗑 Task deleted'); },
     'link-on': () => act(() => call('POST', 'bridge', { link: true }), '🔗 Linked: syncing with your other device'),

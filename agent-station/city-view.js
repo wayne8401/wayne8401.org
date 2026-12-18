@@ -10,7 +10,8 @@
  */
 (() => {
   'use strict';
-  const S = 32, GW = 44, GH = 30; // tile size (world px) and map size in tiles
+  const S = 32, DEF_GW = 44, DEF_GH = 30, MAX_GW = 120, MAX_GH = 90, GROW_STEP = 10; // tile size (world px) and map size in tiles
+  const GW = () => (city && city.gw) || DEF_GW, GH = () => (city && city.gh) || DEF_GH; // the city grows as it fills up
   const KEY = 'as.city.v1';
   const FOOT = { house: [2, 2], shop: [2, 2], factory: [3, 3], office: [3, 3], park: [3, 3], tree: [1, 1], hq: [4, 4], lab: [3, 3], studio: [3, 3], opsctr: [3, 3], warehouse: [3, 3] };
   const TOOLS = [
@@ -24,7 +25,7 @@
 
   let host = null, canvas = null, ctx = null, bar = null, handlers = {}, data = null;
   let city = null, ground = null, groundKey = '';
-  const cam = { x: GW * S / 2, y: GH * S / 2, z: 1, fitted: false };
+  const cam = { x: GW() * S / 2, y: GH() * S / 2, z: 1, fitted: false };
   let tool = 'select', hover = null, moving = null, running = false, lastT = 0, visible = true;
   const walkers = new Map(); let cmdr = null; const cars = []; const trucks = new Map(); const hits = [];
 
@@ -48,12 +49,23 @@
   function loadCity() {
     let c = null; try { c = JSON.parse(localStorage.getItem(KEY)); } catch { /* none */ }
     if (!c || c.v !== 1) c = defaultCity();
+    c.gw ||= DEF_GW; c.gh ||= DEF_GH;
     c.roadSet = new Set(c.roads);
     return c;
   }
-  function saveCity() { try { localStorage.setItem(KEY, JSON.stringify({ v: 1, roads: [...city.roadSet], buildings: city.buildings })); } catch { /* private mode */ } groundKey = ''; }
+  function saveCity() { try { localStorage.setItem(KEY, JSON.stringify({ v: 1, gw: city.gw, gh: city.gh, roads: [...city.roadSet], buildings: city.buildings })); } catch { /* private mode */ } groundKey = ''; }
+  // Grows the plot once it's full, instead of refusing to place new stations.
+  function growCity() {
+    if (city.gw >= MAX_GW && city.gh >= MAX_GH) return false;
+    const ox = city.gw, oy = city.gh;
+    city.gw = Math.min(MAX_GW, city.gw + GROW_STEP); city.gh = Math.min(MAX_GH, city.gh + GROW_STEP);
+    const midY = Math.floor(oy / 2); for (let x = Math.max(1, ox - GROW_STEP - 2); x < city.gw - 1; x++) city.roadSet.add(key(x, midY));
+    const midX = Math.floor(ox / 2); for (let y = Math.max(1, oy - GROW_STEP - 2); y < city.gh - 1; y++) city.roadSet.add(key(midX, y));
+    saveCity();
+    return true;
+  }
   const occupied = (x, y, ignore) => city.roadSet.has(key(x, y)) || city.buildings.some((b) => b !== ignore && x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h);
-  const fits = (x, y, w, h, ignore) => { if (x < 1 || y < 1 || x + w > GW - 1 || y + h > GH - 1) return false; for (let i = 0; i < w; i++) for (let j = 0; j < h; j++) if (occupied(x + i, y + j, ignore)) return false; return true; };
+  const fits = (x, y, w, h, ignore) => { if (x < 1 || y < 1 || x + w > GW() - 1 || y + h > GH() - 1) return false; for (let i = 0; i < w; i++) for (let j = 0; j < h; j++) if (occupied(x + i, y + j, ignore)) return false; return true; };
   function stationType(st) {
     const s = `${st.name} ${st.region || ''}`.toLowerCase();
     if (/research|web|lab|science|data/.test(s)) return 'lab';
@@ -77,8 +89,8 @@
     if (changed) saveCity();
   }
   function findLot(w, h) {
-    for (let r = 0; r < 30; r++) for (let x = GW / 2 - r; x <= GW / 2 + r; x++) for (let y = GH / 2 - r; y <= GH / 2 + r; y++) if (fits(x, y, w, h) && nearRoad(x, y, w, h)) return [x, y];
-    return null;
+    for (let r = 0; r < 30; r++) for (let x = GW() / 2 - r; x <= GW() / 2 + r; x++) for (let y = GH() / 2 - r; y <= GH() / 2 + r; y++) if (fits(x, y, w, h) && nearRoad(x, y, w, h)) return [x, y];
+    return growCity() ? findLot(w, h) : null;
   }
   function nearRoad(x, y, w, h) { for (let i = -1; i <= w; i++) for (let j = -1; j <= h; j++) if (city.roadSet.has(key(x + i, y + j))) return true; return false; }
 
@@ -107,10 +119,10 @@
 
   /* ------------------------------------------------------------ ground layer (grass, roads, lots) */
   function drawGround() {
-    const cv = document.createElement('canvas'), sc = 1.5; cv.width = GW * S * sc; cv.height = GH * S * sc;
+    const cv = document.createElement('canvas'), sc = 1.5; cv.width = GW() * S * sc; cv.height = GH() * S * sc;
     const c = cv.getContext('2d'); c.scale(sc, sc);
-    c.fillStyle = '#5f9a4a'; c.fillRect(0, 0, GW * S, GH * S);
-    for (let i = 0; i < 2600; i++) { c.fillStyle = Math.random() < .5 ? 'rgba(40,90,30,.25)' : 'rgba(140,190,100,.18)'; c.fillRect(Math.random() * GW * S, Math.random() * GH * S, 2, 2); }
+    c.fillStyle = '#5f9a4a'; c.fillRect(0, 0, GW() * S, GH() * S);
+    for (let i = 0; i < 2600; i++) { c.fillStyle = Math.random() < .5 ? 'rgba(40,90,30,.25)' : 'rgba(140,190,100,.18)'; c.fillRect(Math.random() * GW() * S, Math.random() * GH() * S, 2, 2); }
     // building lots get paving
     for (const b of city.buildings) if (b.t !== 'tree' && b.t !== 'park') { c.fillStyle = b.t === 'house' ? '#7fae63' : '#b9b5aa'; c.fillRect(b.x * S - 2, b.y * S - 2, b.w * S + 4, b.h * S + 10); }
     for (const b of city.buildings) if (b.t === 'park') {
@@ -294,7 +306,7 @@
     const night = handlers.forceNight ? 1 : nightLevel(), isNight = night > .5;
     ctx.fillStyle = '#20301c'; ctx.fillRect(0, 0, W, H);
     ctx.save(); ctx.translate(W / 2, H / 2); ctx.scale(cam.z, cam.z); ctx.translate(-cam.x, -cam.y);
-    ctx.drawImage(ground.cv, 0, 0, GW * S, GH * S);
+    ctx.drawImage(ground.cv, 0, 0, GW() * S, GH() * S);
     const d = data || { agents: [], tasks: [], stations: [], workflows: [], files: [] };
     for (const car of cars) stepCar(car, dt);
     for (const tr of trucks.values()) { tr.p += dt * 1.6; while (tr.p >= 1) { tr.p -= 1; tr.i = (tr.i + 1) % (tr.path.length - 1); } }
@@ -316,7 +328,7 @@
     things.sort((p, q) => p.y - q.y); for (const th of things) th.draw();
     // night falls: a blue tint, then lights glow through it
     if (night > 0) {
-      ctx.fillStyle = `rgba(8,16,48,${.5 * night})`; ctx.fillRect(0, 0, GW * S, GH * S);
+      ctx.fillStyle = `rgba(8,16,48,${.5 * night})`; ctx.fillRect(0, 0, GW() * S, GH() * S);
       ctx.globalCompositeOperation = 'lighter';
       for (const k of city.roadSet) { const [x, y] = k.split(',').map(Number); if ((x + y) % 4) continue; const g = ctx.createRadialGradient((x + .5) * S, (y + .5) * S, 1, (x + .5) * S, (y + .5) * S, 30); g.addColorStop(0, `rgba(255,220,140,${.22 * night})`); g.addColorStop(1, 'rgba(255,220,140,0)'); ctx.fillStyle = g; ctx.fillRect(x * S - 30, y * S - 30, S + 60, S + 60); }
       ctx.globalCompositeOperation = 'source-over';
@@ -355,12 +367,12 @@
   }
 
   /* ------------------------------------------------------------ camera, input, build mode */
-  function fit() { const W = canvas.clientWidth || 800, H = canvas.clientHeight || 600; cam.z = Math.max(.35, Math.min(2, Math.min(W / (GW * S), H / (GH * S)) * 1.15)); cam.x = GW * S / 2; cam.y = GH * S / 2; cam.fitted = true; clampCam(); }
-  function clampCam() { const W = canvas.clientWidth / cam.z, H = canvas.clientHeight / cam.z; cam.x = W >= GW * S ? GW * S / 2 : Math.max(W / 2, Math.min(GW * S - W / 2, cam.x)); cam.y = H >= GH * S ? GH * S / 2 : Math.max(H / 2, Math.min(GH * S - H / 2, cam.y)); }
+  function fit() { const W = canvas.clientWidth || 800, H = canvas.clientHeight || 600; cam.z = Math.max(.35, Math.min(2, Math.min(W / (GW() * S), H / (GH() * S)) * 1.15)); cam.x = GW() * S / 2; cam.y = GH() * S / 2; cam.fitted = true; clampCam(); }
+  function clampCam() { const W = canvas.clientWidth / cam.z, H = canvas.clientHeight / cam.z; cam.x = W >= GW() * S ? GW() * S / 2 : Math.max(W / 2, Math.min(GW() * S - W / 2, cam.x)); cam.y = H >= GH() * S ? GH() * S / 2 : Math.max(H / 2, Math.min(GH() * S - H / 2, cam.y)); }
   const toWorld = (sx, sy) => ({ x: (sx - canvas.clientWidth / 2) / cam.z + cam.x, y: (sy - canvas.clientHeight / 2) / cam.z + cam.y });
   function zoomAt(sx, sy, f) { const a = toWorld(sx, sy); cam.z = Math.max(.35, Math.min(3, cam.z * f)); const b = toWorld(sx, sy); cam.x += a.x - b.x; cam.y += a.y - b.y; clampCam(); }
   function applyTool(tx, ty) {
-    if (tool === 'road') { if (!occupied(tx, ty) && tx > 0 && ty > 0 && tx < GW - 1 && ty < GH - 1) { city.roadSet.add(key(tx, ty)); saveCity(); spawnCars(); } return; }
+    if (tool === 'road') { if (!occupied(tx, ty) && tx > 0 && ty > 0 && tx < GW() - 1 && ty < GH() - 1) { city.roadSet.add(key(tx, ty)); saveCity(); spawnCars(); } return; }
     if (tool === 'bulldoze') {
       const b = city.buildings.find((x) => tx >= x.x && tx < x.x + x.w && ty >= x.y && ty < x.y + x.h);
       if (b) { if (b.station || b.id === 'hq' || b.outbox) { handlers.toast?.('Station buildings, HQ and the Outbox can be moved, not bulldozed'); return; } city.buildings = city.buildings.filter((x) => x !== b); saveCity(); return; }
@@ -406,7 +418,7 @@
         else {
           const p = toWorld(pos(e).x, pos(e).y), h = hits.slice().reverse().find((h) => p.x >= h.x && p.x <= h.x + h.w && p.y >= h.y && p.y <= h.y + h.h);
           if (h?.commander) handlers.onCommander?.(); else if (h?.id) handlers.onAgent?.(h.id);
-          else if (h?.building?.outbox) handlers.onOutbox?.(); else if (h?.building?.station) { const a = data?.agents.find((x) => x.station === h.building.station); if (a) handlers.onAgent?.(a.id); }
+          else if (h?.building?.outbox) handlers.onOutbox?.(); else if (h?.building?.station) handlers.onStation?.(h.building.station);
           else if (h?.building?.id === 'hq') handlers.onCommander?.();
         }
       }
@@ -432,5 +444,5 @@
     if (!running) { running = true; requestAnimationFrame(frame); }
   }
   window.SpaceAgencyCity = { mount, setData, fit: () => { cam.fitted = false; fit(); } };
-  window.SpaceAgencyCityModel = { defaultCity, FOOT, LOTS, KEY, TOOLS, GW, GH, stationType };
+  window.SpaceAgencyCityModel = { defaultCity, FOOT, LOTS, KEY, TOOLS, GW: DEF_GW, GH: DEF_GH, stationType };
 })();

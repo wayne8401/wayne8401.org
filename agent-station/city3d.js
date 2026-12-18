@@ -14,13 +14,15 @@ import { UnrealBloomPass } from './vendor/three/postprocessing/UnrealBloomPass.j
 import { OutputPass } from './vendor/three/postprocessing/OutputPass.js';
 
 const MODEL = window.SpaceAgencyCityModel;
-const { GW, GH, FOOT, LOTS, KEY, TOOLS } = MODEL;
+const { FOOT, LOTS, KEY, TOOLS } = MODEL;
+const DEF_GW = MODEL.GW, DEF_GH = MODEL.GH, MAX_GW = 120, MAX_GH = 90, GROW_STEP = 10;
+const gw = () => (city && city.gw) || DEF_GW, gh = () => (city && city.gh) || DEF_GH; // the city grows as it fills up
 const PPT = 48; // ground texture pixels per tile
 const rnd = (a, b) => a + Math.random() * (b - a);
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 const hash = (s) => [...String(s)].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
 const key = (x, y) => x + ',' + y;
-const WX = (x) => x - GW / 2, WZ = (y) => y - GH / 2; // tile corner -> world
+const WX = (x) => x - gw() / 2, WZ = (y) => y - gh() / 2; // tile corner -> world
 
 let host, renderer, scene, camera, controls, composer, bloom, sky, sun, moon, hemi, stars, pmrem, envRT, planet;
 let bar, data = null, handlers = {}, city = null, running = false, lastT = 0, visible = true;
@@ -31,12 +33,27 @@ const smokers = []; const fountains = []; const trees = []; const blinkers = [];
 let tool = 'select', moving = null, hoverTile = null;
 
 /* ------------------------------------------------------------ city model (shared with the flat view) */
-function loadCity() { let c = null; try { c = JSON.parse(localStorage.getItem(KEY)); } catch { /* none */ } if (!c || c.v !== 1) c = MODEL.defaultCity(); c.roadSet = new Set(c.roads); return c; }
-function saveCity() { try { localStorage.setItem(KEY, JSON.stringify({ v: 1, roads: [...city.roadSet], buildings: city.buildings })); } catch { /* private */ } }
+function loadCity() { let c = null; try { c = JSON.parse(localStorage.getItem(KEY)); } catch { /* none */ } if (!c || c.v !== 1) c = MODEL.defaultCity(); c.gw ||= DEF_GW; c.gh ||= DEF_GH; c.roadSet = new Set(c.roads); return c; }
+function saveCity() { try { localStorage.setItem(KEY, JSON.stringify({ v: 1, gw: city.gw, gh: city.gh, roads: [...city.roadSet], buildings: city.buildings })); } catch { /* private */ } }
 const occupied = (x, y, ignore) => city.roadSet.has(key(x, y)) || city.buildings.some((b) => b !== ignore && x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h);
-const fits = (x, y, w, h, ignore) => { if (x < 1 || y < 1 || x + w > GW - 1 || y + h > GH - 1) return false; for (let i = 0; i < w; i++) for (let j = 0; j < h; j++) if (occupied(x + i, y + j, ignore)) return false; return true; };
+const fits = (x, y, w, h, ignore) => { if (x < 1 || y < 1 || x + w > gw() - 1 || y + h > gh() - 1) return false; for (let i = 0; i < w; i++) for (let j = 0; j < h; j++) if (occupied(x + i, y + j, ignore)) return false; return true; };
 const nearRoad = (x, y, w, h) => { for (let i = -1; i <= w; i++) for (let j = -1; j <= h; j++) if (city.roadSet.has(key(x + i, y + j))) return true; return false; };
-function findLot(w, h) { for (let r = 0; r < 30; r++) for (let x = GW / 2 - r; x <= GW / 2 + r; x++) for (let y = GH / 2 - r; y <= GH / 2 + r; y++) if (fits(x, y, w, h) && nearRoad(x, y, w, h)) return [x, y]; return null; }
+// Grows the plot (and the roads it needs to reach it) once the city has filled up, instead of refusing new stations.
+function growCity() {
+  if (city.gw >= MAX_GW && city.gh >= MAX_GH) return false;
+  const ox = city.gw, oy = city.gh;
+  city.gw = Math.min(MAX_GW, city.gw + GROW_STEP); city.gh = Math.min(MAX_GH, city.gh + GROW_STEP);
+  const midY = Math.floor(oy / 2);
+  for (let x = Math.max(1, ox - GROW_STEP - 2); x < city.gw - 1; x++) city.roadSet.add(key(x, midY)); // extend a road out into the new land
+  const midX = Math.floor(ox / 2);
+  for (let y = Math.max(1, oy - GROW_STEP - 2); y < city.gh - 1; y++) city.roadSet.add(key(midX, y));
+  saveCity();
+  return true;
+}
+function findLot(w, h) {
+  for (let r = 0; r < 30; r++) for (let x = gw() / 2 - r; x <= gw() / 2 + r; x++) for (let y = gh() / 2 - r; y <= gh() / 2 + r; y++) if (fits(x, y, w, h) && nearRoad(x, y, w, h)) return [x, y];
+  return growCity() ? findLot(w, h) : null;
+}
 function syncStations(d) {
   let changed = false; const ids = new Set(d.stations.map((s) => 'st:' + s.id));
   city.buildings = city.buildings.filter((b) => !b.station || ids.has(b.id) || (changed = true, false));
@@ -77,7 +94,7 @@ function canvasTex(w, h, draw, { srgb = true, repeat } = {}) {
 }
 function noise(g, w, h, n, cols, size = 2) { for (let i = 0; i < n; i++) { g.fillStyle = pick(cols); g.fillRect(Math.random() * w, Math.random() * h, size, size); } }
 function groundTexture() {
-  return canvasTex(GW * PPT, GH * PPT, (g, W, H) => {
+  return canvasTex(gw() * PPT, gh() * PPT, (g, W, H) => {
     g.fillStyle = '#4f8a3c'; g.fillRect(0, 0, W, H); noise(g, W, H, 60000, ['rgba(30,70,20,.35)', 'rgba(120,170,80,.25)', 'rgba(70,120,45,.4)'], 3);
     const P = PPT;
     for (const b of city.buildings) {
@@ -269,7 +286,7 @@ function rebuildBuildings() {
 function rebuildGround() {
   if (groundMesh) { scene.remove(groundMesh); groundMesh.material.map.dispose(); }
   const tex = groundTexture();
-  groundMesh = mesh(new THREE.PlaneGeometry(GW, GH), std('#ffffff', { map: tex, roughness: .95 }), { rx: -Math.PI / 2, cast: false }); scene.add(groundMesh);
+  groundMesh = mesh(new THREE.PlaneGeometry(gw(), gh()), std('#ffffff', { map: tex, roughness: .95 }), { rx: -Math.PI / 2, cast: false }); scene.add(groundMesh);
   if (curbs) scene.remove(curbs); if (lamps) scene.remove(lamps); if (lampGlow) scene.remove(lampGlow);
   const edges = [];
   for (const k of city.roadSet) { const [x, y] = k.split(',').map(Number); for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (!city.roadSet.has(key(x + dx, y + dy))) edges.push([x, y, dx, dy]); }
@@ -502,9 +519,9 @@ function resize() {
 /* ------------------------------------------------------------ build mode & picking */
 const ray = new THREE.Raycaster(), groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 function screenRay(e) { const r = renderer.domElement.getBoundingClientRect(); ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera); }
-function tileAt(e) { screenRay(e); const p = new THREE.Vector3(); if (!ray.ray.intersectPlane(groundPlane, p)) return null; return { x: Math.floor(p.x + GW / 2), y: Math.floor(p.z + GH / 2) }; }
+function tileAt(e) { screenRay(e); const p = new THREE.Vector3(); if (!ray.ray.intersectPlane(groundPlane, p)) return null; return { x: Math.floor(p.x + gw() / 2), y: Math.floor(p.z + gh() / 2) }; }
 function applyTool(tx, ty) {
-  if (tool === 'road') { if (!occupied(tx, ty) && tx > 0 && ty > 0 && tx < GW - 1 && ty < GH - 1) { city.roadSet.add(key(tx, ty)); saveCity(); rebuildGround(); } return; }
+  if (tool === 'road') { if (!occupied(tx, ty) && tx > 0 && ty > 0 && tx < gw() - 1 && ty < gh() - 1) { city.roadSet.add(key(tx, ty)); saveCity(); rebuildGround(); } return; }
   if (tool === 'bulldoze') {
     const b = city.buildings.find((x) => tx >= x.x && tx < x.x + x.w && ty >= x.y && ty < x.y + x.h);
     if (b) { if (b.station || b.id === 'hq' || b.outbox) { handlers.toast?.('Station buildings, HQ and the Outbox can be moved, not bulldozed'); return; } city.buildings = city.buildings.filter((x) => x !== b); saveCity(); rebuildBuildings(); return; }
@@ -552,7 +569,7 @@ function bindInput() {
     screenRay(e); const hit = ray.intersectObjects(scene.children, true).find((h) => h.object.userData.pickWalker || h.object.userData.pickBuilding);
     if (!hit) return; const w = hit.object.userData.pickWalker, b = hit.object.userData.pickBuilding;
     if (w?.commander || b?.id === 'hq') handlers.onCommander?.(); else if (w) handlers.onAgent?.(w.id); else if (b?.outbox) handlers.onOutbox?.();
-    else if (b?.station) { const a = data?.agents.find((x) => x.station === b.station); if (a) handlers.onAgent?.(a.id); }
+    else if (b?.station) handlers.onStation?.(b.station);
   });
 }
 function fit() { controls.target.set(0, 0, 1.5); camera.position.set(0, 20, 24); controls.update(); }
@@ -562,14 +579,14 @@ function init(el) {
   renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.domElement.className = 'sv-canvas city3d'; renderer.domElement.setAttribute('aria-label', 'Your 3D city: drag to rotate, right-drag to pan, scroll to zoom, tap a building or a person');
-  scene = new THREE.Scene(); scene.fog = new THREE.Fog('#a8c4e0', 38, 90);
+  scene = new THREE.Scene(); scene.fog = new THREE.Fog('#a8c4e0', 38, 170); // far reaches past a fully-grown city
   camera = new THREE.PerspectiveCamera(38, 16 / 9, .1, 400);
-  controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true; controls.dampingFactor = .08; controls.maxPolarAngle = 1.32; controls.minDistance = 3; controls.maxDistance = 60; controls.screenSpacePanning = false;
+  controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true; controls.dampingFactor = .08; controls.maxPolarAngle = 1.32; controls.minDistance = 3; controls.maxDistance = 110; controls.screenSpacePanning = false; // room to pull back as the city grows
   controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
   sky = new Sky(); sky.scale.setScalar(450); Object.assign(sky.material.uniforms, {}); sky.material.uniforms.turbidity.value = 6; sky.material.uniforms.rayleigh.value = 1.6; sky.material.uniforms.mieCoefficient.value = .005; sky.material.uniforms.mieDirectionalG.value = .8; scene.add(sky);
   pmrem = new THREE.PMREMGenerator(renderer);
   hemi = new THREE.HemisphereLight('#cfe4ff', '#4a5a3a', .6); scene.add(hemi);
-  sun = new THREE.DirectionalLight('#fff2dd', 2.5); sun.castShadow = true; sun.shadow.mapSize.set(4096, 4096); const sc = sun.shadow.camera; sc.left = -28; sc.right = 28; sc.top = 22; sc.bottom = -22; sc.near = 1; sc.far = 120; sun.shadow.bias = -.0004; sun.shadow.normalBias = .02; scene.add(sun);
+  sun = new THREE.DirectionalLight('#fff2dd', 2.5); sun.castShadow = true; sun.shadow.mapSize.set(4096, 4096); const sc = sun.shadow.camera; sc.left = -55; sc.right = 55; sc.top = 42; sc.bottom = -42; sc.near = 1; sc.far = 220; // covers a fully-grown city sun.shadow.bias = -.0004; sun.shadow.normalBias = .02; scene.add(sun);
   moon = new THREE.DirectionalLight('#9db8ff', .3); moon.position.set(-20, 30, -10); scene.add(moon);
   const sg = new THREE.BufferGeometry(), sp = []; for (let i = 0; i < 1500; i++) { const v = new THREE.Vector3().randomDirection(); if (v.y < .05) v.y = Math.abs(v.y) + .05; v.multiplyScalar(300); sp.push(v.x, v.y, v.z); }
   sg.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3)); stars = new THREE.Points(sg, new THREE.PointsMaterial({ color: '#ffffff', size: 1.2, sizeAttenuation: false, transparent: true, opacity: 0, fog: false })); scene.add(stars);

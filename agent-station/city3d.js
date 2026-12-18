@@ -262,9 +262,28 @@ function buildBuilding(b) {
     case 'tree': g.add(tree3d(0, 0, 1)); top = 1; break;
     default: { const body = boxFacade(w * .8, d * .8, 1, 'office', seed); g.add(body); wm.push(...body.userData.windowMats); }
   }
+  if (b.station) buildInterior(g, w, d, wm); // a visible desk deck inside, seen through glassy walls
   g.userData.windowMats = wm; g.userData.top = top;
   if (b.station || b.id === 'hq' || b.outbox) g.traverse((o) => { if (o.isMesh) o.userData.pickBuilding = b; });
   return g;
+}
+const DESK_SLOTS = [[-.78, -.55], [.78, -.55], [-.78, .55], [.78, .55]];
+function buildInterior(g, w, d, wm) {
+  for (const m of wm) { m.transparent = true; m.opacity = .4; } // glassy walls so you can see the crew inside
+  MAT.deskTop ||= std('#5c6478', { roughness: .6 });
+  MAT.deskScreen ||= std('#1d2b45', { emissive: '#4dffa6', emissiveIntensity: 1.1 });
+  MAT.deskLeg ||= std('#2b3142', { roughness: .9 });
+  const floor = mesh(new THREE.PlaneGeometry(w - .1, d - .1), std('#2e3446', { roughness: .95 }), { rx: -Math.PI / 2, y: .06, cast: false }); g.add(floor);
+  const slots = [];
+  for (const [sx, sz] of DESK_SLOTS) {
+    if (Math.abs(sx) * 2 > w - .3 || Math.abs(sz) * 2 > d - .3) continue; // skip slots that don't fit this footprint
+    const desk = new THREE.Group(); desk.position.set(sx, .06, sz);
+    desk.add(mesh(new THREE.BoxGeometry(.34, .2, .2), MAT.deskLeg, { y: .1, cast: false }));
+    desk.add(mesh(new THREE.BoxGeometry(.36, .02, .22), MAT.deskTop, { y: .2, cast: false }));
+    desk.add(mesh(new THREE.BoxGeometry(.2, .14, .015), MAT.deskScreen, { y: .3, z: -.08, cast: false }));
+    g.add(desk); slots.push({ x: sx, y: .22, z: sz });
+  }
+  g.userData.deskSlots = slots;
 }
 function tree3d(x, z, s = 1) {
   const t = new THREE.Group(); t.position.set(x, 0, z); t.scale.setScalar(s * rnd(.85, 1.15));
@@ -411,7 +430,19 @@ function nextStop(w) {
 }
 function stepPerson(w, dt, t) {
   const U = w.g.userData;
-  if (w.inside) { w.g.visible = false; w.wait -= dt; if (!w.forWork && w.wait <= 0) { const b = city.buildings.find((x) => x.id === w.inside); w.inside = null; if (b) { const p = doorTile(b); w.x = p.x; w.y = p.y; } w.wait = rnd(1, 3); } return; }
+  if (w.inside) {
+    const b = city.buildings.find((x) => x.id === w.inside);
+    const slots = w.forWork && b ? bGroups.get(b.id)?.userData.deskSlots : null;
+    const slot = slots && slots.length ? slots[hash(w.id) % slots.length] : null;
+    if (slot) { // seen at their desk through the building's glassy walls, instead of just vanishing
+      w.g.visible = true; w.g.position.set(WX(b.x + b.w / 2) + slot.x, slot.y, WZ(b.y + b.h / 2) + slot.z); w.g.rotation.y = Math.PI;
+      const type = Math.sin(t * 5 + (w.deskPhase ||= Math.random() * 9)) * .25;
+      U.armL.rotation.x = -.35 + type; U.armR.rotation.x = -.35 - type;
+    } else w.g.visible = false;
+    w.wait -= dt;
+    if (!w.forWork && w.wait <= 0) { w.inside = null; if (b) { const p = doorTile(b); w.x = p.x; w.y = p.y; } w.wait = rnd(1, 3); }
+    return;
+  }
   w.g.visible = true;
   let moving = false;
   if (!w.path.length) {

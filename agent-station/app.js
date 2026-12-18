@@ -530,7 +530,9 @@
       <div class="h2row"><h2>${window.SPACE_AGENCY ? '🏙️ Your city' : '🛰️ Space station'}</h2><span><button class="link" data-act="room-add">${window.SPACE_AGENCY ? '🏗️ New agency building' : '🚀 Launch station'}</button> · <button class="link" data-act="line-build">${window.SPACE_AGENCY ? '🚚 Route' : '🛸 Route'}</button></span></div>
       <div class="card svcard"><div class="svhost" id="svhost"></div>
         <div class="svbar"><span class="muted tiny">${window.SPACE_AGENCY ? 'Drag to look around · scroll to zoom · tap a building or a person · build with the tools on the left' : 'Drag to look around · pinch or scroll to zoom · tap a robot'}</span><span><button class="link" data-act="sv-fit">⤢ Fit</button> · <button class="link" data-act="sv-full">⛶ Full screen</button></span></div></div>
-      <details class="card roomedit"><summary><b>🧱 Edit rooms</b> <span class="muted tiny">move, remove, see crews</span></summary><div class="ffloor space" data-region="ffloor"></div></details>
+      <details class="card roomedit"><summary><b>🧱 Edit rooms</b> <span class="muted tiny">move, remove, see crews</span></summary>
+        <div class="h2row" style="margin:6px 0"><button class="link" data-act="room-add">${window.SPACE_AGENCY ? '🏗️ Add a room' : '🚀 Add a room'}</button></div>
+        <div class="ffloor space" data-region="ffloor"></div></details>
       <div class="h2row"><h2>🖥️ Workstations</h2><span><button class="link" data-act="forge">🛠️ Build</button> · <button class="link" data-act="new-agent">✨ Gallery</button></span></div>
       <div class="floor" id="floor" data-region="floor"></div>
       <details class="card mapcard"><summary><b>🛰️ Network map</b> <span class="muted tiny">how stations connect</span></summary><div data-region="map"></div></details>
